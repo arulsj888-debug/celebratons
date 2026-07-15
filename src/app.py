@@ -4,15 +4,16 @@ import base64
 import logging
 import json
 import tempfile
+import requests as http_requests
 import qrcode
 from flask import Flask, request, render_template_string, redirect, session, url_for
 from itsdangerous import URLSafeTimedSerializer, SignatureExpired, BadSignature
 from werkzeug.utils import secure_filename
-from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
+from urllib.parse import urlencode
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -37,6 +38,18 @@ def _get_client_secrets_file() -> str:
         tmp.close()
         return tmp.name
     return _LOCAL_SECRETS
+
+
+def _get_google_client_info() -> dict:
+    """Parse client_id and client_secret from env var or local file."""
+    raw = os.environ.get("GOOGLE_CREDENTIALS")
+    if raw:
+        data = json.loads(raw)
+    else:
+        with open(_LOCAL_SECRETS) as f:
+            data = json.load(f)
+    # Support both "web" and "installed" credential types
+    return data.get("web") or data.get("installed") or {}
 
 
 # ---------------------------------------------------------------------------
@@ -358,42 +371,62 @@ def request_too_large(e):
 # across serverless function invocations. Google's own CSRF protection
 # on the token exchange is sufficient.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# OAuth2 routes — manual implementation to avoid PKCE issues on Vercel
+# ---------------------------------------------------------------------------
 @app.route("/authorize")
 def authorize():
-    secrets_file = _get_client_secrets_file()
-    # Use the state from Google's response directly — no PKCE, no session needed
-    flow = Flow.from_client_secrets_file(secrets_file, scopes=SCOPES)
-    flow.redirect_uri = url_for("oauth_callback", _external=True)
-    auth_url, state = flow.authorization_url(
-        access_type="offline",
-        prompt="consent"
-    )
-    session["oauth_state"] = state
+    info = _get_google_client_info()
+    params = {
+        "client_id":     info["client_id"],
+        "redirect_uri":  url_for("oauth_callback", _external=True),
+        "response_type": "code",
+        "scope":         " ".join(SCOPES),
+        "access_type":   "offline",
+        "prompt":        "consent",
+    }
+    auth_url = info["auth_uri"] + "?" + urlencode(params)
     return redirect(auth_url)
 
 
 @app.route("/oauth_callback")
 def oauth_callback():
     try:
-        secrets_file = _get_client_secrets_file()
-        # Use the state Google returns in the URL — avoids session mismatch on Vercel
-        state = request.args.get("state")
-        flow = Flow.from_client_secrets_file(
-            secrets_file,
+        code = request.args.get("code")
+        if not code:
+            return "No authorization code received. <a href='/authorize'>Try again</a>", 400
+
+        info = _get_google_client_info()
+        redirect_uri = url_for("oauth_callback", _external=True)
+        # Force HTTPS for Vercel
+        if redirect_uri.startswith("http://") and os.environ.get("FLASK_ENV") == "production":
+            redirect_uri = "https://" + redirect_uri[7:]
+
+        # Exchange code for token directly — no PKCE, no session needed
+        resp = http_requests.post(info["token_uri"], data={
+            "code":          code,
+            "client_id":     info["client_id"],
+            "client_secret": info["client_secret"],
+            "redirect_uri":  redirect_uri,
+            "grant_type":    "authorization_code",
+        })
+
+        token_data = resp.json()
+        if "error" in token_data:
+            return f"Token exchange failed: {token_data}<br><a href='/authorize'>Try again</a>", 500
+
+        # Build a Credentials object and save it
+        creds = Credentials(
+            token=token_data["access_token"],
+            refresh_token=token_data.get("refresh_token"),
+            token_uri=info["token_uri"],
+            client_id=info["client_id"],
+            client_secret=info["client_secret"],
             scopes=SCOPES,
-            state=state
         )
-        flow.redirect_uri = url_for("oauth_callback", _external=True)
-
-        # Build the full callback URL — force HTTPS since Vercel is always HTTPS
-        auth_response = request.url
-        if auth_response.startswith("http://"):
-            auth_response = "https://" + auth_response[7:]
-
-        flow.fetch_token(authorization_response=auth_response)
-        creds = flow.credentials
         _save_token(creds)
         return redirect(url_for("admin"))
+
     except Exception as e:
         app.logger.exception("OAuth callback failed")
         return f"Authorization failed: {str(e)}<br><a href='/authorize'>Try again</a>", 500

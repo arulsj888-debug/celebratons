@@ -5,3 +5,4 @@ google-auth-oauthlib
 httplib2
 qrcode[pil]
 itsdangerous
+requests
