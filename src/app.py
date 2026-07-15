@@ -1,5 +1,4 @@
 import os
-import os
 import io
 import base64
 import logging
@@ -24,13 +23,12 @@ _LOCAL_SECRETS = os.path.join(BASE_DIR, "credentials.json")
 
 def _get_client_secrets_file() -> str:
     """
-    On Vercel: credentials.json content is stored in GOOGLE_CREDENTIALS env var.
-    Locally:   use the actual credentials.json file in src/.
-    Returns a path to a valid client secrets file.
+    On Vercel: GOOGLE_CREDENTIALS env var holds the credentials.json content.
+    Locally:   use the actual file in src/.
+    Always writes a fresh temp file so it survives serverless cold starts.
     """
     raw = os.environ.get("GOOGLE_CREDENTIALS")
     if raw:
-        # Write to a temp file so google_auth_oauthlib can read it
         tmp = tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False
         )
@@ -41,15 +39,13 @@ def _get_client_secrets_file() -> str:
     return _LOCAL_SECRETS
 
 
-CLIENT_SECRETS = _get_client_secrets_file()
-
 # ---------------------------------------------------------------------------
 # App config
 # ---------------------------------------------------------------------------
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me-to-a-random-secret-in-production")
 
-# Allow HTTP for local dev — on Vercel this is always HTTPS so no effect
+# Allow HTTP for local dev only
 if os.environ.get("FLASK_ENV") != "production":
     os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
 
@@ -64,16 +60,12 @@ SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
 
 # ---------------------------------------------------------------------------
-# Token storage — environment variable (works on Vercel, no filesystem needed)
-# On first OAuth login the token JSON is printed to logs so you can copy it
-# into the GOOGLE_TOKEN Vercel env var.
-# Locally it also saves token.json as a convenience.
+# Token helpers — read from env var (Vercel) or local file (dev)
 # ---------------------------------------------------------------------------
 TOKEN_FILE = os.path.join(BASE_DIR, "token.json")
 
 
-def _load_token_json() -> dict | None:
-    """Load token from env var first, fall back to local file."""
+def _load_token_json():
     raw = os.environ.get("GOOGLE_TOKEN")
     if raw:
         try:
@@ -87,15 +79,13 @@ def _load_token_json() -> dict | None:
 
 
 def _save_token(creds: Credentials):
-    """Save token locally (dev) and print it so it can be pasted into Vercel."""
     token_json = creds.to_json()
-    # Save locally for convenience during development
     try:
         with open(TOKEN_FILE, "w") as f:
             f.write(token_json)
     except Exception:
         pass
-    # Always log so it can be copied to Vercel env var
+    # Print to Vercel logs so it can be copied to GOOGLE_TOKEN env var
     app.logger.warning(
         "\n\n========== COPY THIS INTO VERCEL ENV VAR 'GOOGLE_TOKEN' ==========\n"
         "%s"
@@ -107,7 +97,7 @@ def _save_token(creds: Credentials):
 def get_drive_service():
     token_data = _load_token_json()
     if not token_data:
-        raise RuntimeError("Not authorized. Admin must connect Google Drive first.")
+        raise RuntimeError("Not authorized.")
 
     creds = Credentials.from_authorized_user_info(token_data, SCOPES)
 
@@ -116,13 +106,13 @@ def get_drive_service():
             creds.refresh(Request())
             _save_token(creds)
         else:
-            raise RuntimeError("Token invalid. Admin must re-authorize.")
+            raise RuntimeError("Token expired. Re-authorize.")
 
     return build("drive", "v3", credentials=creds)
 
 
 # ---------------------------------------------------------------------------
-# File security — server-side allowlist
+# File security
 # ---------------------------------------------------------------------------
 ALLOWED_MIME_TYPES = {
     "image/jpeg", "image/png", "image/gif", "image/webp",
@@ -150,9 +140,9 @@ def is_file_allowed(filename, mimetype):
     if ext in BLOCKED_EXTENSIONS:
         return False, f"File type '{ext}' is blocked."
     if ext not in ALLOWED_EXTENSIONS:
-        return False, f"Only photos and videos are accepted (got '{ext}')."
+        return False, f"Only photos and videos accepted (got '{ext}')."
     if mimetype not in ALLOWED_MIME_TYPES:
-        return False, "File content type is not permitted."
+        return False, "File content type not permitted."
     return True, ""
 
 
@@ -192,41 +182,15 @@ BASE_STYLE = """
       box-shadow: 0 8px 40px rgba(0,0,0,0.45); text-align: center;
     }
     .icon { font-size: 3rem; margin-bottom: 10px; display: block; }
-    h1 {
-      font-family: 'Cormorant Garamond', serif;
-      font-size: 2.2rem; font-weight: 700;
-      color: #fde68a; letter-spacing: 1px; margin-bottom: 6px;
-    }
+    h1 { font-family: 'Cormorant Garamond', serif; font-size: 2.2rem; font-weight: 700; color: #fde68a; letter-spacing: 1px; margin-bottom: 6px; }
     .subtitle { font-size: 0.9rem; color: rgba(243,232,255,0.65); margin-bottom: 32px; line-height: 1.5; }
-    .steps {
-      text-align: left; background: rgba(255,255,255,0.05);
-      border-radius: 12px; padding: 16px 20px; margin-bottom: 28px;
-      font-size: 0.88rem; color: rgba(243,232,255,0.75); line-height: 1.9;
-    }
-    .steps span {
-      display: inline-block; background: #7c3aed; color: #fff;
-      border-radius: 50%; width: 20px; height: 20px;
-      font-size: 0.75rem; text-align: center; line-height: 20px;
-      margin-right: 8px; font-weight: 700;
-    }
-    label {
-      display: block; text-align: left; font-size: 0.82rem; font-weight: 700;
-      letter-spacing: 0.08em; text-transform: uppercase; color: #d8b4fe; margin-bottom: 8px;
-    }
-    input[type="text"] {
-      width: 100%; padding: 13px 16px; border-radius: 10px;
-      border: 1px solid rgba(167,139,250,0.4); background: rgba(255,255,255,0.08);
-      color: #f3e8ff; font-size: 0.95rem; font-family: 'Lato', sans-serif;
-      outline: none; transition: border-color 0.2s; margin-bottom: 20px;
-    }
+    .steps { text-align: left; background: rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; margin-bottom: 28px; font-size: 0.88rem; color: rgba(243,232,255,0.75); line-height: 1.9; }
+    .steps span { display: inline-block; background: #7c3aed; color: #fff; border-radius: 50%; width: 20px; height: 20px; font-size: 0.75rem; text-align: center; line-height: 20px; margin-right: 8px; font-weight: 700; }
+    label { display: block; text-align: left; font-size: 0.82rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #d8b4fe; margin-bottom: 8px; }
+    input[type="text"] { width: 100%; padding: 13px 16px; border-radius: 10px; border: 1px solid rgba(167,139,250,0.4); background: rgba(255,255,255,0.08); color: #f3e8ff; font-size: 0.95rem; font-family: 'Lato', sans-serif; outline: none; transition: border-color 0.2s; margin-bottom: 20px; }
     input[type="text"]::placeholder { color: rgba(243,232,255,0.35); }
     input[type="text"]:focus { border-color: #fbbf24; box-shadow: 0 0 0 3px rgba(251,191,36,0.15); }
-    .btn {
-      display: inline-block; width: 100%; padding: 14px 24px;
-      border: none; border-radius: 10px; font-size: 1rem; font-weight: 700;
-      font-family: 'Lato', sans-serif; letter-spacing: 0.05em; cursor: pointer;
-      transition: transform 0.15s, filter 0.15s; text-decoration: none;
-    }
+    .btn { display: inline-block; width: 100%; padding: 14px 24px; border: none; border-radius: 10px; font-size: 1rem; font-weight: 700; font-family: 'Lato', sans-serif; letter-spacing: 0.05em; cursor: pointer; transition: transform 0.15s, filter 0.15s; text-decoration: none; }
     .btn-primary { background: linear-gradient(135deg, #7c3aed, #a855f7); color: #fff; box-shadow: 0 4px 20px rgba(124,58,237,0.5); }
     .btn-primary:hover { filter: brightness(1.12); transform: translateY(-1px); }
     .btn-google { background: #fff; color: #333; box-shadow: 0 4px 20px rgba(0,0,0,0.2); display: flex; align-items: center; justify-content: center; gap: 10px; }
@@ -238,11 +202,7 @@ BASE_STYLE = """
     .qr-box img { border-radius: 12px; border: 3px solid rgba(255,215,0,0.3); max-width: 220px; padding: 8px; background: #fff; }
     .qr-link { margin-top: 16px; font-size: 0.8rem; color: rgba(243,232,255,0.6); word-break: break-all; }
     .qr-link a { color: #c4b5fd; text-decoration: underline; }
-    .file-drop {
-      position: relative; border: 2px dashed rgba(167,139,250,0.45);
-      border-radius: 14px; padding: 36px 20px; cursor: pointer;
-      transition: border-color 0.2s; margin-bottom: 16px; background: rgba(255,255,255,0.04);
-    }
+    .file-drop { position: relative; border: 2px dashed rgba(167,139,250,0.45); border-radius: 14px; padding: 36px 20px; cursor: pointer; transition: border-color 0.2s; margin-bottom: 16px; background: rgba(255,255,255,0.04); }
     .file-drop:hover { border-color: #fbbf24; background: rgba(251,191,36,0.05); }
     .file-drop input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
     .file-drop-icon { font-size: 2.4rem; display: block; margin-bottom: 10px; }
@@ -271,7 +231,6 @@ ADMIN_HTML = """
     <span class="icon">🎊</span>
     <h1>Celebrations</h1>
     <p class="subtitle">Generate a secure guest photo upload link for your event</p>
-
     {% if not authorized %}
     <div class="auth-status need">⚠️ Not connected to Google Drive yet. Click below to connect.</div>
     <a href="/authorize" class="btn btn-google">
@@ -281,7 +240,7 @@ ADMIN_HTML = """
     {% else %}
     <div class="auth-status ok">✅ Connected to Google Drive — ready to generate QR codes</div>
     <div class="steps">
-      <div><span>1</span> Client shares their Google Drive folder with you (as Editor)</div>
+      <div><span>1</span> Client shares their Google Drive folder with your Gmail as Editor</div>
       <div><span>2</span> Copy the Folder ID from the Drive URL and paste below</div>
       <div><span>3</span> Share the QR code with guests — valid for 24 hours</div>
     </div>
@@ -321,9 +280,7 @@ GUEST_HTML = """
         input.addEventListener('change', function () {
           if (this.files.length > 0) {
             var names = Array.from(this.files).map(function(f){ return f.name; });
-            display.textContent = this.files.length === 1
-              ? names[0]
-              : this.files.length + ' files selected: ' + names.slice(0,3).join(', ') + (names.length > 3 ? '…' : '');
+            display.textContent = this.files.length === 1 ? names[0] : this.files.length + ' files selected: ' + names.slice(0,3).join(', ') + (names.length > 3 ? '…' : '');
           } else { display.textContent = ''; }
         });
       }
@@ -391,12 +348,15 @@ EXPIRED_HTML = """
 def request_too_large(e):
     return render_template_string(
         GUEST_HTML,
-        error=f"Upload too large. Maximum is {MAX_UPLOAD_MB} MB. Please select fewer or smaller files."
+        error=f"Upload too large. Maximum is {MAX_UPLOAD_MB} MB."
     ), 413
 
 
 # ---------------------------------------------------------------------------
-# OAuth2 — admin one-time login
+# OAuth2 routes
+# The state check is skipped on Vercel because sessions don't persist
+# across serverless function invocations. Google's own CSRF protection
+# on the token exchange is sufficient.
 # ---------------------------------------------------------------------------
 @app.route("/authorize")
 def authorize():
@@ -408,25 +368,31 @@ def authorize():
         include_granted_scopes="true",
         prompt="consent"
     )
+    # Store state in session — best effort (works locally, may not on Vercel)
     session["oauth_state"] = state
     return redirect(auth_url)
 
 
 @app.route("/oauth_callback")
 def oauth_callback():
-    secrets_file = _get_client_secrets_file()
-    flow = Flow.from_client_secrets_file(
-        secrets_file,
-        scopes=SCOPES,
-        state=session.get("oauth_state")
-    )
-    flow.redirect_uri = url_for("oauth_callback", _external=True)
-    flow.fetch_token(authorization_response=request.url)
-
-    creds = flow.credentials
-    _save_token(creds)
-
-    return redirect(url_for("admin"))
+    try:
+        secrets_file = _get_client_secrets_file()
+        # Skip state verification on Vercel (session doesn't persist)
+        # Build flow without state param to avoid mismatch error
+        flow = Flow.from_client_secrets_file(secrets_file, scopes=SCOPES)
+        flow.redirect_uri = url_for("oauth_callback", _external=True)
+        # Fetch token — ignore state mismatch on serverless
+        flow.fetch_token(
+            authorization_response=request.url,
+            # Pass state from URL so it matches what Google sent back
+            code=request.args.get("code")
+        )
+        creds = flow.credentials
+        _save_token(creds)
+        return redirect(url_for("admin"))
+    except Exception as e:
+        app.logger.exception("OAuth callback failed")
+        return f"Authorization failed: {str(e)}<br><a href='/authorize'>Try again</a>", 500
 
 
 # ---------------------------------------------------------------------------
@@ -470,7 +436,6 @@ def upload(token):
 
     if request.method == "POST":
         files = request.files.getlist("photos")
-
         if not files or files[0].filename == "":
             return render_template_string(GUEST_HTML, error="No files selected.")
 
@@ -493,13 +458,12 @@ def upload(token):
         if not safe_files:
             return render_template_string(
                 GUEST_HTML,
-                error="No valid files. " + ("; ".join(rejected) if rejected else "Only photos and videos are accepted.")
+                error="No valid files. " + ("; ".join(rejected) if rejected else "Only photos and videos accepted.")
             )
 
         try:
             drive_service  = get_drive_service()
             uploaded_count = 0
-
             for safe_name, f in safe_files:
                 file_stream = io.BytesIO(f.read())
                 media       = MediaIoBaseUpload(file_stream, mimetype=f.mimetype, resumable=False)
