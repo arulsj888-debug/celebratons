@@ -361,14 +361,13 @@ def request_too_large(e):
 @app.route("/authorize")
 def authorize():
     secrets_file = _get_client_secrets_file()
+    # Use the state from Google's response directly — no PKCE, no session needed
     flow = Flow.from_client_secrets_file(secrets_file, scopes=SCOPES)
     flow.redirect_uri = url_for("oauth_callback", _external=True)
     auth_url, state = flow.authorization_url(
         access_type="offline",
-        include_granted_scopes="true",
         prompt="consent"
     )
-    # Store state in session — best effort (works locally, may not on Vercel)
     session["oauth_state"] = state
     return redirect(auth_url)
 
@@ -377,16 +376,21 @@ def authorize():
 def oauth_callback():
     try:
         secrets_file = _get_client_secrets_file()
-        # Skip state verification on Vercel (session doesn't persist)
-        # Build flow without state param to avoid mismatch error
-        flow = Flow.from_client_secrets_file(secrets_file, scopes=SCOPES)
-        flow.redirect_uri = url_for("oauth_callback", _external=True)
-        # Fetch token — ignore state mismatch on serverless
-        flow.fetch_token(
-            authorization_response=request.url,
-            # Pass state from URL so it matches what Google sent back
-            code=request.args.get("code")
+        # Use the state Google returns in the URL — avoids session mismatch on Vercel
+        state = request.args.get("state")
+        flow = Flow.from_client_secrets_file(
+            secrets_file,
+            scopes=SCOPES,
+            state=state
         )
+        flow.redirect_uri = url_for("oauth_callback", _external=True)
+
+        # Build the full callback URL — force HTTPS since Vercel is always HTTPS
+        auth_response = request.url
+        if auth_response.startswith("http://"):
+            auth_response = "https://" + auth_response[7:]
+
+        flow.fetch_token(authorization_response=auth_response)
         creds = flow.credentials
         _save_token(creds)
         return redirect(url_for("admin"))
