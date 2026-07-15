@@ -1,0 +1,28 @@
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Google OAuth token — NEVER commit this, store in Vercel env vars instead
+src/token.json
+
+# Google credentials — NEVER commit this, store contents in Vercel env vars
+src/credentials.json
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environment variables
+.env
+.env.local
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
